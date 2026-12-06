@@ -7,14 +7,17 @@ from orders import (
     PAYMENT_METHODS,
     add_order,
     build_order_item,
+    cancel_order,
     change_order_status,
     create_order,
     display_order_details,
     display_order_list,
     display_order_report,
     find_order_by_id,
+    format_order_date,
     load_orders,
     save_orders,
+    validate_order_cancellation,
 )
 from products import (
     display_products,
@@ -36,6 +39,7 @@ def show_menu():
     print("3. Utwórz zamówienie")
     print("4. Zmień status zamówienia")
     print("5. Raport zamówień")
+    print("6. Anuluj zamówienie")
     print("0. Zakończ")
     print("-" * 44)
 
@@ -221,6 +225,60 @@ def handle_order_report():
     print()
 
 
+def confirm_action(prompt):
+    """Prosi użytkownika o wyraźne potwierdzenie operacji (t/N)."""
+    answer = input(f"{prompt} (t/N): ").strip().lower()
+    return answer in {"t", "tak"}
+
+
+def handle_order_cancellation():
+    """Obsługuje kontrolowane anulowanie zamówienia z walidacją i potwierdzeniem."""
+    show_section("ANULOWANIE ZAMÓWIENIA", 70)
+    order_id = input("Podaj ID zamówienia: ").strip()
+    if not is_valid_identifier(order_id, "ORD"):
+        print("ID zamówienia powinno mieć format ORD-0001.\n")
+        return
+
+    orders = load_orders()
+    order = find_order_by_id(orders, order_id)
+    if order is None:
+        print(f"Nie znaleziono zamówienia o ID {order_id.upper()}.\n")
+        return
+
+    print(
+        f'Zamówienie: {order["id"]} | Status: {order["status"]} | '
+        f'Data: {format_order_date(order["created_at"])} | '
+        f'Płatność: {order["payment_method"]} | '
+        f'Wartość: {format_price(order["total"])}'
+    )
+
+    try:
+        validate_order_cancellation(order)
+    except ValueError as error:
+        print(f"{error}\n")
+        return
+
+    if not confirm_action(f'Czy na pewno anulować zamówienie {order["id"]}?'):
+        print("Anulowanie zostało przerwane. Dane zamówienia pozostały bez zmian.\n")
+        return
+
+    try:
+        result = cancel_order(order)
+    except ValueError as error:
+        print(f"{error}\n")
+        return
+
+    save_orders(orders)
+    print(f'Zamówienie {result["order_id"]} zostało anulowane (status: {result["status"]}).')
+    if result["manual_refund_required"]:
+        print(
+            f'UWAGA: Metoda płatności to {result["payment_method"]}. '
+            "Wymagany jest ręczny zwrot środków poza systemem OrderFlow.\n"
+        )
+    else:
+        print()
+
+
 def main():
     actions = {
         "1": handle_order_list,
@@ -228,6 +286,7 @@ def main():
         "3": handle_order_creation,
         "4": handle_status_change,
         "5": handle_order_report,
+        "6": handle_order_cancellation,
     }
 
     while True:
