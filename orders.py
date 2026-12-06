@@ -1,5 +1,7 @@
 """Podstawowe operacje na zamówieniach."""
 
+from datetime import datetime, timedelta
+
 from customers import get_customer_name
 from products import format_price
 from storage import load_json, save_json
@@ -19,6 +21,11 @@ KNOWN_ORDER_STATUSES = [
 MANAGEABLE_ORDER_STATUSES = ["NEW", "PAID", "PROCESSING", "SHIPPED", "DELIVERED"]
 PAYMENT_METHODS = ["CARD", "TRANSFER", "CASH_ON_DELIVERY"]
 DELIVERY_METHODS = ["COURIER", "PARCEL_LOCKER", "PICKUP_POINT", "STORE_PICKUP"]
+CANCELLATION_TIME_LIMITS = {
+    "PAID": timedelta(minutes=30),
+    "PROCESSING": timedelta(minutes=15),
+}
+MANUAL_REFUND_PAYMENT_METHODS = {"CARD", "TRANSFER"}
 
 
 def load_orders():
@@ -102,6 +109,80 @@ def change_order_status(order, new_status):
         raise ValueError("Statusu zamówienia anulowanego nie można zmienić.")
 
     order["status"] = normalized_status
+
+
+def parse_order_created_at(created_at):
+    """Parsuje datę utworzenia zamówienia w formacie ISO."""
+    if not isinstance(created_at, str) or not created_at.strip():
+        raise ValueError("Zamówienie nie posiada poprawnej daty utworzenia.")
+    try:
+        return datetime.fromisoformat(created_at.strip())
+    except ValueError as error:
+        raise ValueError("Zamówienie zawiera niepoprawny format daty utworzenia.") from error
+
+
+def requires_manual_refund(order):
+    """Sprawdza, czy metoda płatności wymaga ręcznego zwrotu po anulowaniu."""
+    return order.get("payment_method") in MANUAL_REFUND_PAYMENT_METHODS
+
+
+def validate_order_cancellation(order, current_time=None):
+    """Weryfikuje, czy zamówienie może zostać anulowane zgodnie z regułami biznesowymi."""
+    if order is None:
+        raise ValueError("Nie znaleziono zamówienia.")
+
+    order_id = order.get("id", "")
+    status = order.get("status")
+
+    if status == "CANCELLED":
+        raise ValueError(f"Zamówienie {order_id} jest już anulowane.")
+
+    if status in {"SHIPPED", "DELIVERED"}:
+        raise ValueError(
+            f"Zamówienie {order_id} ma status {status} i nie podlega anulowaniu."
+        )
+
+    if status == "NEW":
+        return
+
+    if status not in CANCELLATION_TIME_LIMITS:
+        raise ValueError(
+            f"Zamówienie {order_id} ma nieobsługiwany status {status}."
+        )
+
+    created_at = parse_order_created_at(order.get("created_at"))
+    now = current_time if current_time is not None else get_current_datetime()
+    try:
+        elapsed = now - created_at
+    except TypeError as error:
+        raise ValueError("Nie można porównać daty utworzenia zamówienia.") from error
+
+    if elapsed < timedelta(0):
+        raise ValueError(
+            f"Zamówienie {order_id} ma datę utworzenia późniejszą niż bieżący czas."
+        )
+
+    time_limit = CANCELLATION_TIME_LIMITS[status]
+    if elapsed > time_limit:
+        limit_minutes = int(time_limit.total_seconds() // 60)
+        raise ValueError(
+            f"Przekroczono dopuszczalny czas anulowania dla statusu {status} "
+            f"(maksymalnie {limit_minutes} min od utworzenia)."
+        )
+
+
+def cancel_order(order, current_time=None):
+    """Anuluje zamówienie po weryfikacji reguł, zachowując dane historyczne."""
+    validate_order_cancellation(order, current_time=current_time)
+    previous_status = order["status"]
+    order["status"] = "CANCELLED"
+    return {
+        "order_id": order["id"],
+        "previous_status": previous_status,
+        "status": order["status"],
+        "payment_method": order.get("payment_method"),
+        "manual_refund_required": requires_manual_refund(order),
+    }
 
 
 def sort_orders_by_date(orders, descending=True):
